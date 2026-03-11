@@ -42,7 +42,7 @@ const addProduct = async (product) => {
   const pId = product._id || product.id;
   const insumoId = product.insumoVinculado?._ref;
   const precioNum = cleanPrice(product.precio);
-  const esTopping = product.categoria === "TOPPINGS ADICIONALES";
+  const esTopping = product.categoria === "Toppings Adicionales";
 
   // --- 🛡️ 1. ESCUDO PREVENTIVO (Sincronización Local) ---
   if (product.controlaInventario && insumoId) {
@@ -82,7 +82,7 @@ const addProduct = async (product) => {
       }
     }
 
-    if (product.categoria === "AREPAS") {
+    if (product.categoria === "Arepas") {
         return [...prev, { ...product, _id: pId, lineId: crypto.randomUUID(), cantidad: 1, precioNum, subtotalNum: precioNum, comentario: '', categoria: "AREPAS" }];
     }
 
