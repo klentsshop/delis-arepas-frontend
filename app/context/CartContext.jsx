@@ -41,44 +41,63 @@ export function CartProvider({ children }) {
 const addProduct = async (product) => {
   const pId = product._id || product.id;
   const insumoId = product.insumoVinculado?._ref;
+  const precioNum = cleanPrice(product.precio);
+  const esTopping = product.categoria === "TOPPINGS ADICIONALES";
 
-  // --- 🛡️ ESCUDO PREVENTIVO (Bloqueo Síncrono) ---
+  // --- 🛡️ 1. ESCUDO PREVENTIVO (Sincronización Local) ---
   if (product.controlaInventario && insumoId) {
     const stockEnProducto = Number(product.stockActual) || 0;
-    
-    // 🔄 SOLUCIÓN AL FANTASMA: Si el producto trae más stock que el mapa, actualizamos el mapa
     if (!stockLocalCache.has(insumoId) || stockEnProducto > Number(stockLocalCache.get(insumoId))) {
       stockLocalCache.set(insumoId, stockEnProducto);
     }
-
     const stockDisponible = Number(stockLocalCache.get(insumoId));
     const cantidadADescontar = Number(product.cantidadADescontar) || 1;
 
-    // 🚀 BLINDAJE DECIMAL: Agregamos + 0.001 para que 0.99999999 no bloquee un descuento de 1
     if ((stockDisponible + 0.001) < cantidadADescontar) {
       alert(`🚫 STOCK AGOTADO LOCAL: No puedes agregar más "${product.nombre}".`);
       return; 
     }
-
-    // Restamos del mapa inmediatamente para bloquear el siguiente clic
     stockLocalCache.set(insumoId, stockDisponible - cantidadADescontar);
   }
 
-  // --- 🍎 1. LÓGICA VISUAL (Instantánea) ---
-  const precioNum = cleanPrice(product.precio);
-
+  // --- 🍎 2. LÓGICA VISUAL (Agrupación para Delis Arepas) ---
   setItems(prev => {
-    const existingIdx = prev.findIndex(it => (it._id || it.id) === pId && (!it.comentario || it.comentario.trim() === ''));
+    if (esTopping) {
+      const lastArepaIdx = prev.map(it => it.categoria).lastIndexOf("AREPAS");
+      if (lastArepaIdx !== -1) {
+        const copy = [...prev];
+        const arepaPadre = copy[lastArepaIdx];
+        const nuevoComentario = arepaPadre.comentario 
+          ? `${arepaPadre.comentario}, + ${product.nombrePlato}` 
+          : `+ ${product.nombrePlato}`;
+        const nuevoPrecio = arepaPadre.precioNum + precioNum;
+        
+        copy[lastArepaIdx] = { 
+          ...arepaPadre, 
+          comentario: nuevoComentario,
+          precioNum: nuevoPrecio,
+          subtotalNum: arepaPadre.cantidad * nuevoPrecio
+        };
+        return copy;
+      }
+    }
+
+    if (product.categoria === "AREPAS") {
+        return [...prev, { ...product, _id: pId, lineId: crypto.randomUUID(), cantidad: 1, precioNum, subtotalNum: precioNum, comentario: '', categoria: "AREPAS" }];
+    }
+
+    const existingIdx = prev.findIndex(it => (it._id || it.id) === pId && (!it.comentario || it.comentario.trim() === '') && it.categoria !== "AREPAS");
     if (existingIdx !== -1) {
       const copy = [...prev];
-      const nuevaCantidad = copy[existingIdx].cantidad + 1;
-      copy[existingIdx] = { ...copy[existingIdx], cantidad: nuevaCantidad, subtotalNum: nuevaCantidad * precioNum };
+      const nCant = copy[existingIdx].cantidad + 1;
+      copy[existingIdx] = { ...copy[existingIdx], cantidad: nCant, subtotalNum: nCant * precioNum };
       return copy;
     }
-    return [...prev, { ...product, _id: pId, lineId: crypto.randomUUID(), cantidad: 1, precioNum, subtotalNum: precioNum, comentario: '',categoria: product.categoria || "COCINA" }];
+
+    return [...prev, { ...product, _id: pId, lineId: crypto.randomUUID(), cantidad: 1, precioNum, subtotalNum: precioNum, comentario: '', categoria: product.categoria || "COCINA" }];
   });
 
-  // --- 🛡️ 2. LÓGICA DE INVENTARIO Y REVERSIÓN ---
+  // --- 🛡️ 3. LÓGICA DE INVENTARIO Y REVERSIÓN (Fetch) ---
   if (product.controlaInventario && insumoId) {
     fetch('/api/inventario/descontar', {
       method: 'POST',
@@ -89,21 +108,38 @@ const addProduct = async (product) => {
       const data = await res.json();
 
       if (res.status === 409) {
-        // El servidor manda: si no hay, ponemos 0 y avisamos
         stockLocalCache.set(insumoId, 0);
         avisosDados.add(insumoId);
 
         setItems(prev => {
+          // Si falló un TOPPING, revertimos dentro de la AREPA
+          if (esTopping) {
+            const lastArepaIdx = prev.map(it => it.categoria).lastIndexOf("AREPAS");
+            if (lastArepaIdx === -1) return prev;
+            const copy = [...prev];
+            const arepa = copy[lastArepaIdx];
+            
+            // Revertir comentario: eliminamos la última adición agregada
+            const adiciones = arepa.comentario.split(", ");
+            adiciones.pop();
+            const revComentario = adiciones.join(", ");
+            const revPrecio = arepa.precioNum - precioNum;
+
+            copy[lastArepaIdx] = { ...arepa, comentario: revComentario, precioNum: revPrecio, subtotalNum: arepa.cantidad * revPrecio };
+            return copy;
+          }
+
+          // Si falló un producto normal (Arepa o Bebida)
           const idx = prev.findIndex(it => (it._id || it.id) === pId && (!it.comentario || it.comentario.trim() === ''));
           if (idx === -1) return prev;
           const copy = [...prev];
           if (copy[idx].cantidad > 1) {
             const nCant = copy[idx].cantidad - 1;
             copy[idx] = { ...copy[idx], cantidad: nCant, subtotalNum: nCant * precioNum };
-            return copy;
           } else {
-            return copy.filter((_, i) => i !== idx);
+            copy.splice(idx, 1);
           }
+          return copy;
         });
 
         alert(`🚫 ERROR DE STOCK: El servidor indica que solo quedaban ${data.disponible} unidades.`);
@@ -111,7 +147,6 @@ const addProduct = async (product) => {
       }
       
       if (res.ok) {
-        // Sincronización final con el dato real del servidor
         stockLocalCache.set(insumoId, Number(data.nuevoStock));
         if (data.alertaStockBajo && !avisosDados.has(insumoId)) {
           avisosDados.add(insumoId);
@@ -119,7 +154,7 @@ const addProduct = async (product) => {
         }
       }
     })
-    .catch(err => console.error("Error crítico inventario:", err));
+    .catch(err => console.error("Error inventario:", err));
   }
 };
   const setCartFromOrden = (platosOrdenados = []) => {
