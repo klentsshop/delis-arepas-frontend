@@ -37,12 +37,14 @@ export function CartProvider({ children }) {
     localStorage.setItem('talanquera_cart', JSON.stringify(items));
   }, [items]);
 
-
 const addProduct = async (product) => {
   const pId = product._id || product.id;
   const insumoId = product.insumoVinculado?._ref;
   const precioNum = cleanPrice(product.precio);
-  const esTopping = product.categoria === "Toppings Adicionales";
+  
+  // 🔍 NORMALIZACIÓN DE CATEGORÍA: Para que no falle por mayúsculas/minúsculas
+  const catActual = (product.categoria || "").trim().toUpperCase();
+  const esTopping = catActual === "TOPPINGS ADICIONALES" || catActual === "TOPPINGS" || catActual === "ADICIONES";
 
   // --- 🛡️ 1. ESCUDO PREVENTIVO (Sincronización Local) ---
   if (product.controlaInventario && insumoId) {
@@ -54,7 +56,7 @@ const addProduct = async (product) => {
     const cantidadADescontar = Number(product.cantidadADescontar) || 1;
 
     if ((stockDisponible + 0.001) < cantidadADescontar) {
-      alert(`🚫 STOCK AGOTADO LOCAL: No puedes agregar más "${product.nombre}".`);
+      alert(`🚫 STOCK AGOTADO LOCAL: No puedes agregar más "${product.nombre || product.nombrePlato}".`);
       return; 
     }
     stockLocalCache.set(insumoId, stockDisponible - cantidadADescontar);
@@ -62,14 +64,20 @@ const addProduct = async (product) => {
 
   // --- 🍎 2. LÓGICA VISUAL (Agrupación para Delis Arepas) ---
   setItems(prev => {
+    // A. Si es un Topping: Buscar la última arepa y meterse adentro
     if (esTopping) {
-      const lastArepaIdx = prev.map(it => it.categoria).lastIndexOf("AREPAS");
+      const copy = [...prev];
+      // Buscamos la última arepa en el carrito
+      const lastArepaIdx = copy.findLastIndex(it => (it.categoria || "").trim().toUpperCase() === "AREPAS");
+
       if (lastArepaIdx !== -1) {
-        const copy = [...prev];
         const arepaPadre = copy[lastArepaIdx];
+        const nombreDelTopping = product.nombrePlato || product.nombre;
+        
         const nuevoComentario = arepaPadre.comentario 
-          ? `${arepaPadre.comentario}, + ${product.nombrePlato}` 
-          : `+ ${product.nombrePlato}`;
+          ? `${arepaPadre.comentario}, + ${nombreDelTopping}` 
+          : `+ ${nombreDelTopping}`;
+        
         const nuevoPrecio = arepaPadre.precioNum + precioNum;
         
         copy[lastArepaIdx] = { 
@@ -78,23 +86,54 @@ const addProduct = async (product) => {
           precioNum: nuevoPrecio,
           subtotalNum: arepaPadre.cantidad * nuevoPrecio
         };
+        // 🔥 RETORNO CRÍTICO: Evita que el topping se agregue como una fila extra
         return copy;
       }
     }
 
-    if (product.categoria === "Arepas") {
-        return [...prev, { ...product, _id: pId, lineId: crypto.randomUUID(), cantidad: 1, precioNum, subtotalNum: precioNum, comentario: '', categoria: "AREPAS" }];
+    // B. Si es una Arepa: Se agrega siempre como línea nueva (UUID) para recibir sus propios toppings
+    if (catActual === "AREPAS") {
+        return [...prev, { 
+          ...product, 
+          _id: pId, 
+          lineId: crypto.randomUUID(), 
+          cantidad: 1, 
+          precioNum, 
+          subtotalNum: precioNum, 
+          comentario: '', 
+          categoria: "AREPAS" 
+        }];
     }
 
-    const existingIdx = prev.findIndex(it => (it._id || it.id) === pId && (!it.comentario || it.comentario.trim() === '') && it.categoria !== "AREPAS");
+    // C. Agrupación normal para otros productos (Bebidas, etc.)
+    const existingIdx = prev.findIndex(it => 
+      (it._id || it.id) === pId && 
+      (!it.comentario || it.comentario.trim() === '') && 
+      (it.categoria || "").trim().toUpperCase() !== "AREPAS"
+    );
+
     if (existingIdx !== -1) {
       const copy = [...prev];
       const nCant = copy[existingIdx].cantidad + 1;
-      copy[existingIdx] = { ...copy[existingIdx], cantidad: nCant, subtotalNum: nCant * precioNum };
+      copy[existingIdx] = { 
+        ...copy[existingIdx], 
+        cantidad: nCant, 
+        subtotalNum: nCant * precioNum 
+      };
       return copy;
     }
 
-    return [...prev, { ...product, _id: pId, lineId: crypto.randomUUID(), cantidad: 1, precioNum, subtotalNum: precioNum, comentario: '', categoria: product.categoria || "COCINA" }];
+    // D. Producto nuevo o sin categoría especial
+    return [...prev, { 
+      ...product, 
+      _id: pId, 
+      lineId: crypto.randomUUID(), 
+      cantidad: 1, 
+      precioNum, 
+      subtotalNum: precioNum, 
+      comentario: '', 
+      categoria: product.categoria || "COCINA" 
+    }];
   });
 
   // --- 🛡️ 3. LÓGICA DE INVENTARIO Y REVERSIÓN (Fetch) ---
@@ -112,24 +151,30 @@ const addProduct = async (product) => {
         avisosDados.add(insumoId);
 
         setItems(prev => {
-          // Si falló un TOPPING, revertimos dentro de la AREPA
+          // Reversión específica para Toppings
           if (esTopping) {
-            const lastArepaIdx = prev.map(it => it.categoria).lastIndexOf("AREPAS");
+            const lastArepaIdx = prev.findLastIndex(it => (it.categoria || "").trim().toUpperCase() === "AREPAS");
             if (lastArepaIdx === -1) return prev;
+            
             const copy = [...prev];
             const arepa = copy[lastArepaIdx];
             
-            // Revertir comentario: eliminamos la última adición agregada
-            const adiciones = arepa.comentario.split(", ");
+            // Limpiamos el último topping del comentario
+            const adiciones = (arepa.comentario || "").split(", ");
             adiciones.pop();
             const revComentario = adiciones.join(", ");
             const revPrecio = arepa.precioNum - precioNum;
 
-            copy[lastArepaIdx] = { ...arepa, comentario: revComentario, precioNum: revPrecio, subtotalNum: arepa.cantidad * revPrecio };
+            copy[lastArepaIdx] = { 
+              ...arepa, 
+              comentario: revComentario, 
+              precioNum: revPrecio, 
+              subtotalNum: arepa.cantidad * revPrecio 
+            };
             return copy;
           }
 
-          // Si falló un producto normal (Arepa o Bebida)
+          // Reversión para productos normales
           const idx = prev.findIndex(it => (it._id || it.id) === pId && (!it.comentario || it.comentario.trim() === ''));
           if (idx === -1) return prev;
           const copy = [...prev];
@@ -150,11 +195,11 @@ const addProduct = async (product) => {
         stockLocalCache.set(insumoId, Number(data.nuevoStock));
         if (data.alertaStockBajo && !avisosDados.has(insumoId)) {
           avisosDados.add(insumoId);
-          alert(`⚠️ AVISO: Stock bajo de "${product.nombre}" (${data.nuevoStock} disp.)`);
+          alert(`⚠️ AVISO: Stock bajo de "${product.nombre || product.nombrePlato}" (${data.nuevoStock} disp.)`);
         }
       }
     })
-    .catch(err => console.error("Error inventario:", err));
+    .catch(err => console.error("Error crítico inventario:", err));
   }
 };
   const setCartFromOrden = (platosOrdenados = []) => {

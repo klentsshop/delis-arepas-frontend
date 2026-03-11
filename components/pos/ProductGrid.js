@@ -100,30 +100,42 @@ const platosFinales = React.useMemo(() => {
 
             {/* Cuadrícula de Platos con Diseño Split */}
             <div className={styles.productsGrid}>
-                {platosFinales.map(plato => (
-                    <div key={plato._id} className={styles.productCard} onClick={() => agregarAlCarrito(plato)}>
-                        {/* 1. Área de Imagen */}
-                        <div 
-                            className={styles.cardImage} 
-                            style={{ 
-                                backgroundImage: plato.imagen 
-                                    ? `url(${urlFor(plato.imagen).width(300).url()})` 
-                                    : 'none',
-                                backgroundColor: '#f3f4f6'
-                            }}
-                        />
-                        
-                        {/* 2. Área de Información */}
-                        <div className={styles.cardInfo}>
-                            <div className={styles.cardTitle}>{plato.nombre}</div>
-                            <div className={styles.cardPrice}>
-                                {SITE_CONFIG.brand.symbol}{formatPrecioDisplay(plato.precio).toLocaleString(SITE_CONFIG.brand.currency)}
-                            </div>
-                        </div>
-                    </div>
-                ))}
+    {platosFinales.map(plato => (
+        <div 
+            key={plato._id} 
+            className={styles.productCard} 
+            onClick={() => {
+                // 🛡️ Normalización en caliente:
+                // Aseguramos que la categoría sea legible para la lógica del CartContext
+                const platoParaCarrito = {
+                    ...plato,
+                    categoria: (plato.categoria || "COCINA").trim()
+                };
+                agregarAlCarrito(platoParaCarrito);
+            }}
+        >
+            {/* 1. Área de Imagen */}
+            <div 
+                className={styles.cardImage} 
+                style={{ 
+                    backgroundImage: plato.imagen 
+                        ? `url(${urlFor(plato.imagen).width(300).url()})` 
+                        : 'none',
+                    backgroundColor: '#f3f4f6'
+                }}
+            />
+            
+            {/* 2. Área de Información */}
+            <div className={styles.cardInfo}>
+                <div className={styles.cardTitle}>{plato.nombre}</div>
+                <div className={styles.cardPrice}>
+                    {SITE_CONFIG.brand.symbol}
+                    {formatPrecioDisplay(plato.precio).toLocaleString(SITE_CONFIG.brand.currency)}
+                </div>
             </div>
-
+        </div>
+    ))}
+</div>
             {/* BARRA INFERIOR DINÁMICA: ÉXITO > CARRITO > NAVEGACIÓN DE MESAS */}
             {(mensajeExito || (cart && cart.length > 0) || (ordenesActivas && ordenesActivas.length > 0)) && !mostrarCarritoMobile && (
                 <div 
@@ -146,9 +158,9 @@ const platosFinales = React.useMemo(() => {
                         /* MODO 2: CARRITO ACTIVO */
                         <>
                             <div className={styles.rappiCount}>
-                                {cart.reduce((acc, item) => acc + (Number(item.quantity) || 1), 0)} 
+                                {cart.reduce((acc, item) => acc + (Number(item.cantidad) || 1), 0)} 
                                 {' '}
-                                {cart.length === 1 && cart[0].quantity === 1 ? 'Producto' : 'Productos'}
+                                {cart.length === 1 && cart[0].cantidad === 1 ? 'Producto' : 'Productos'}
                             </div>
                             <div className={styles.rappiText}>Ver pedido</div>
                             {!mensajeExito && (

@@ -301,20 +301,57 @@ export default function TicketPanel({
                         <div key={item.lineId} style={{ display: 'flex', flexDirection: 'column', padding: '12px 0', borderBottom: '1px solid #eee' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                 <div style={{ flex: 1 }}>
-                                    <strong style={{ fontSize: '1.05rem', color: '#111827', lineHeight: '1.2' }}>{item.nombre}</strong><br/>
-                                    <small style={{ fontSize: '0.85rem', color: '#6B7280' }}>
-                                        ${(item.precioNum || 0).toLocaleString(SITE_CONFIG.brand.currency)} x {item.cantidad}
-                                    </small>
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                    <strong style={{ fontSize: '1rem', fontWeight: '700' }}>
-                                        {((item.precioNum || 0) * item.cantidad).toLocaleString(SITE_CONFIG.brand.currency)}
-                                    </strong>
-                                    <button onClick={() => quitarDelCarrito(item.lineId)} 
-                                        style={{ color: SITE_CONFIG.theme.danger, border: `1px solid ${SITE_CONFIG.theme.danger}`, borderRadius: '50%', width: '24px', height: '24px', cursor: 'pointer', background: 'none', fontWeight: 'bold' }}>
-                                        -
-                                    </button>
-                                </div>
+    {/* 1. Nombre del Plato Principal */}
+    <strong style={{ fontSize: '1.05rem', color: '#111827', lineHeight: '1.2' }}>
+        {item.nombre}
+    </strong>
+
+    {/* 🚀 LÓGICA DE AGRUPACIÓN VISUAL: Muestra los toppings solo si existen */}
+    {item.comentario && item.comentario.includes('+') && (
+        <div style={{ 
+            backgroundColor: '#FFF7ED', 
+            borderLeft: '3px solid #F97316', 
+            padding: '2px 8px', 
+            marginTop: '4px',
+            borderRadius: '4px',
+            width: 'fit-content'
+        }}>
+            <small style={{ color: '#C2410C', fontWeight: '800', fontSize: '0.75rem' }}>
+                {item.comentario}
+            </small>
+        </div>
+    )}
+
+    <br/>
+    
+    {/* 2. Detalle de precio unitario y cantidad */}
+    <small style={{ fontSize: '0.85rem', color: '#6B7280' }}>
+        ${(item.precioNum || 0).toLocaleString(SITE_CONFIG.brand.currency)} x {item.cantidad}
+    </small>
+</div>
+
+<div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+    {/* 3. Total de la línea (Arepa + Toppings) */}
+    <strong style={{ fontSize: '1rem', fontWeight: '700' }}>
+        {((item.precioNum || 0) * item.cantidad).toLocaleString(SITE_CONFIG.brand.currency)}
+    </strong>
+    
+    <button 
+        onClick={() => quitarDelCarrito(item.lineId)} 
+        style={{ 
+            color: SITE_CONFIG.theme.danger, 
+            border: `1px solid ${SITE_CONFIG.theme.danger}`, 
+            borderRadius: '50%', 
+            width: '24px', 
+            height: '24px', 
+            cursor: 'pointer', 
+            background: 'none', 
+            fontWeight: 'bold' 
+        }}
+    >
+        -
+    </button>
+</div>
                             </div>
                             <InputComentario item={item} actualizarComentario={actualizarComentario} />
                         </div>

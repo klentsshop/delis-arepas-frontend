@@ -36,7 +36,6 @@ export function useOrdenHandlers({
             if (o && o.platosOrdenados) {
                 setOrdenActivaId(o._id); 
                 setOrdenMesa(o.mesa); 
-                // Cambia la línea del mesero por esta versión "blindada":
                 setNombreMesero(o.mesero || o.nombreMesero || localStorage.getItem('ultimoMesero') || (esModoCajero ? "Caja" : null)); 
                 setCartFromOrden(o.platosOrdenados); 
                 setMostrarCarritoMobile(true);
@@ -53,98 +52,93 @@ export function useOrdenHandlers({
     // ==============================
     const [errorMesaOcupada, setErrorMesaOcupada] = useState(null);
 
-const guardarOrden = async (opciones = {}) => {
-    // 1. Validación de carrito vacío (Original)
-    if (cart.length === 0) return;
+    const guardarOrden = async (opciones = {}) => {
+        if (cart.length === 0) return;
 
-    let mesaDefault = esModoCajero ? "Mostrador" : "Mesa 1";
-    let mesa = ordenMesa || prompt("Mesa o Cliente:", mesaDefault);
-    if (!mesa) return;
+        let mesaDefault = esModoCajero ? "Mostrador" : "Mesa 1";
+        let mesa = ordenMesa || prompt("Mesa o Cliente:", mesaDefault);
+        if (!mesa) return;
 
-    // --- ESCUDO DE BLOQUEO POR NÚMERO (INTELIGENTE) ---
-    if (!ordenActivaId) {
-        // Extraemos solo los números de lo que escribió el mesero (ej: "Mesa 5" -> "5")
-        const soloNumerosNuevos = mesa.match(/\d+/g)?.join("");
+        // --- ESCUDO DE BLOQUEO POR NÚMERO (INTELIGENTE) ---
+        if (!ordenActivaId) {
+            const soloNumerosNuevos = mesa.match(/\d+/g)?.join("");
+            const existe = ordenesActivas.find((o) => {
+                const nombreExistente = o.mesa.toLowerCase().trim();
+                const nombreNuevo = mesa.toLowerCase().trim();
+                const soloNumerosExistentes = o.mesa.match(/\d+/g)?.join("");
+                const coincidenciaTexto = nombreExistente === nombreNuevo;
+                const coincidenciaNumero = soloNumerosNuevos && soloNumerosExistentes && (soloNumerosNuevos === soloNumerosExistentes);
+                return coincidenciaTexto || coincidenciaNumero;
+            });
 
-        const existe = ordenesActivas.find((o) => {
-            const nombreExistente = o.mesa.toLowerCase().trim();
-            const nombreNuevo = mesa.toLowerCase().trim();
-            
-            // Extraemos solo los números de la mesa que ya está abierta
-            const soloNumerosExistentes = o.mesa.match(/\d+/g)?.join("");
-
-            // BLOQUEO SI: El nombre es idéntico O si los números coinciden (ej: "5" vs "Mesa 5")
-            const coincidenciaTexto = nombreExistente === nombreNuevo;
-            const coincidenciaNumero = soloNumerosNuevos && soloNumerosExistentes && (soloNumerosNuevos === soloNumerosExistentes);
-
-            return coincidenciaTexto || coincidenciaNumero;
-        });
-
-        if (existe) {
-            // Activa el muro rojo agresivo y detiene todo
-            setErrorMesaOcupada(mesa); 
-            return; 
+            if (existe) {
+                setErrorMesaOcupada(mesa); 
+                return; 
+            }
         }
-    }
-    // --- FIN DEL ESCUDO ---
 
-    let meseroFinal = nombreMesero || localStorage.getItem('ultimoMesero') || (esModoCajero ? "Caja" : null);
-    
-    if (!meseroFinal) {
-        alert("⚠️ Por favor, selecciona un mesero antes de guardar la orden.");
-        return;
-    }
-
-    localStorage.setItem('ultimoMesero', meseroFinal);
-
-    // Mapeo de platos con lógica de INVENTARIO (Línea a línea igual a tu original, preservada 100%)
-    const platosParaGuardar = cart.map(i => ({ 
-    _id: i._id,
-    // ✅ CORREGIDO: Se cerró la plantilla ` y el paréntesis )
-    _key: i._key || i.lineId || `new-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`, 
-    
-    nombrePlato: i.nombre, 
-    cantidad: i.cantidad, 
-    precioUnitario: i.precioNum, 
-    subtotal: i.precioNum * i.cantidad,
-    comentario: i.comentario || "",
-    categoria: i.categoria || "COCINA",
-    controlaInventario: i.controlaInventario || false,
-    insumoVinculado: i.insumoVinculado || null,
-    cantidadADescontar: i.cantidadADescontar || 0
-}));
-
-    const currentOrdenId = ordenActivaId;
-
-    try {
-        if (typeof setMensajeExito === 'function') setMensajeExito(true);
-        setMostrarCarritoMobile(false);
-
-        await apiGuardar({ 
-            mesa: mesa.trim(), 
-            mesero: meseroFinal, 
-            ordenId: currentOrdenId, 
-            platosOrdenados: platosParaGuardar,
-            imprimirSolicitada: true, 
-            ultimaActualizacion: new Date().toISOString()
-        });
+        let meseroFinal = nombreMesero || localStorage.getItem('ultimoMesero') || (esModoCajero ? "Caja" : null);
         
-        await refreshOrdenes();
+        if (!meseroFinal) {
+            alert("⚠️ Por favor, selecciona un mesero antes de guardar la orden.");
+            return;
+        }
 
-        setTimeout(() => {
+        localStorage.setItem('ultimoMesero', meseroFinal);
+
+        // 🔥 SECCIÓN CRÍTICA: FILTRADO Y MAPEO PARA AGRUPACIÓN
+        // Filtramos para NO enviar los toppings sueltos (ya están dentro de las arepas)
+        const platosParaGuardar = cart
+            .filter(item => {
+                const cat = (item.categoria || "").trim().toUpperCase();
+                return cat !== "TOPPINGS ADICIONALES" && cat !== "TOPPINGS" && cat !== "ADICIONES";
+            })
+            .map(i => ({ 
+                _id: i._id,
+                _key: i._key || i.lineId || `new-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`, 
+                nombrePlato: i.nombre || i.nombrePlato, 
+                cantidad: i.cantidad, 
+                precioUnitario: i.precioNum, 
+                subtotal: i.precioNum * i.cantidad,
+                comentario: i.comentario || "",
+                categoria: i.categoria || "COCINA",
+                controlaInventario: i.controlaInventario || false,
+                insumoVinculado: i.insumoVinculado || null,
+                cantidadADescontar: i.cantidadADescontar || 0
+            }));
+
+        const currentOrdenId = ordenActivaId;
+
+        try {
+            if (typeof setMensajeExito === 'function') setMensajeExito(true);
+            setMostrarCarritoMobile(false);
+
+            await apiGuardar({ 
+                mesa: mesa.trim(), 
+                mesero: meseroFinal, 
+                ordenId: currentOrdenId, 
+                platosOrdenados: platosParaGuardar,
+                imprimirSolicitada: true, 
+                ultimaActualizacion: new Date().toISOString()
+            });
+            
+            await refreshOrdenes();
+
+            setTimeout(() => {
+                if (typeof setMensajeExito === 'function') setMensajeExito(false);
+                setOrdenActivaId(null); 
+                setOrdenMesa(null); 
+                clearCart(); 
+                if (meseroFinal) setNombreMesero(meseroFinal);
+            }, 1500);
+
+        } catch (e) { 
+            console.error("🔥 [ERROR_GUARDAR_ORDEN]:", e);
             if (typeof setMensajeExito === 'function') setMensajeExito(false);
-            setOrdenActivaId(null); 
-            setOrdenMesa(null); 
-            clearCart(); 
-            if (meseroFinal) setNombreMesero(meseroFinal);
-        }, 1500);
+            alert("❌ Error crítico: La conexión con Sanity falló."); 
+        }
+    };
 
-    } catch (e) { 
-        console.error("🔥 [ERROR_GUARDAR_ORDEN]:", e);
-        if (typeof setMensajeExito === 'function') setMensajeExito(false);
-        alert("❌ Error crítico: La conexión con Sanity falló."); 
-    }
-};
     // ==============================
     // COBRAR ORDEN (VENTA DIRECTA)
     // ==============================
@@ -168,6 +162,20 @@ const guardarOrden = async (opciones = {}) => {
             new Date().toLocaleString('en-US', { timeZone: 'America/Bogota' })
         ).toISOString();
 
+        // 🔥 FILTRADO PARA VENTA DIRECTA
+        const platosParaVenta = cart
+            .filter(item => {
+                const cat = (item.categoria || "").trim().toUpperCase();
+                return cat !== "TOPPINGS ADICIONALES" && cat !== "TOPPINGS" && cat !== "ADICIONES";
+            })
+            .map(i => ({ 
+                nombrePlato: i.nombre || i.nombrePlato, 
+                cantidad: i.cantidad, 
+                precioUnitario: i.precioNum, 
+                subtotal: i.precioNum * i.cantidad,
+                comentario: i.comentario || "" 
+            }));
+
         try {
             const res = await fetch('/api/ventas', { 
                 method: 'POST', 
@@ -180,13 +188,7 @@ const guardarOrden = async (opciones = {}) => {
                     propinaRecaudada: Number(valorPropina),
                     fechaLocal, 
                     ordenId: ordenActivaId || null, 
-                    platosVendidosV2: cart.map(i => ({ 
-                        nombrePlato: i.nombre || i.nombrePlato, 
-                        cantidad: i.cantidad, 
-                        precioUnitario: i.precioNum, 
-                        subtotal: i.precioNum * i.cantidad,
-                        comentario: i.comentario || "" 
-                    })) 
+                    platosVendidosV2: platosParaVenta 
                 }) 
             });
 
