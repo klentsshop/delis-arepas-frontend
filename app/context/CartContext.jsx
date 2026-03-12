@@ -80,11 +80,21 @@ const addProduct = async (product) => {
         
         const nuevoPrecio = arepaPadre.precioNum + precioNum;
         
+        // 🛡️ [CAMBIO CLAVE]: Guardamos el insumo dentro de la arepa para que no se pierda
+        const insumosActualizados = [
+          ...(arepaPadre.insumosAgrupados || []),
+          { 
+            insumoId: product.insumoVinculado?._ref, 
+            cantidadADevolver: Number(product.cantidadADescontar) || 1 
+          }
+        ];
+
         copy[lastArepaIdx] = { 
           ...arepaPadre, 
           comentario: nuevoComentario,
           precioNum: nuevoPrecio,
-          subtotalNum: arepaPadre.cantidad * nuevoPrecio
+          subtotalNum: arepaPadre.cantidad * nuevoPrecio,
+          insumosAgrupados: insumosActualizados // <--- Aquí queda guardada la memoria del topping
         };
         // 🔥 RETORNO CRÍTICO: Evita que el topping se agregue como una fila extra
         return copy;
@@ -101,7 +111,8 @@ const addProduct = async (product) => {
           precioNum, 
           subtotalNum: precioNum, 
           comentario: '', 
-          categoria: "AREPAS" 
+          categoria: "AREPAS",
+          insumosAgrupados: [] // Inicializamos la mochila de insumos vacía
         }];
     }
 
@@ -123,7 +134,7 @@ const addProduct = async (product) => {
       return copy;
     }
 
-    // D. Producto nuevo o sin categoría especial
+    // D. Producto nuevo o sin categoría especial (Funciona igual para el resto)
     return [...prev, { 
       ...product, 
       _id: pId, 
@@ -159,22 +170,26 @@ const addProduct = async (product) => {
             const copy = [...prev];
             const arepa = copy[lastArepaIdx];
             
-            // Limpiamos el último topping del comentario
             const adiciones = (arepa.comentario || "").split(", ");
             adiciones.pop();
             const revComentario = adiciones.join(", ");
             const revPrecio = arepa.precioNum - precioNum;
 
+            // Al revertir por error de stock, también quitamos el último insumo de la mochila
+            const revInsumos = [...(arepa.insumosAgrupados || [])];
+            revInsumos.pop();
+
             copy[lastArepaIdx] = { 
               ...arepa, 
               comentario: revComentario, 
               precioNum: revPrecio, 
-              subtotalNum: arepa.cantidad * revPrecio 
+              subtotalNum: arepa.cantidad * revPrecio,
+              insumosAgrupados: revInsumos
             };
             return copy;
           }
 
-          // Reversión para productos normales
+          // Reversión para productos normales (Se mantiene intacta)
           const idx = prev.findIndex(it => (it._id || it.id) === pId && (!it.comentario || it.comentario.trim() === ''));
           if (idx === -1) return prev;
           const copy = [...prev];
@@ -236,45 +251,79 @@ const addProduct = async (product) => {
   const itemADisminuir = items.find(i => i.lineId === lineId);
   if (!itemADisminuir) return;
 
-  const insumoId = itemADisminuir.insumoVinculado?._ref;
+  // 1. RECOLECCIÓN DE INSUMOS (Mantenemos la estructura que tu API ya conoce)
+  let insumosParaDevolver = [];
 
-  if (itemADisminuir.controlaInventario && insumoId) {
-    const stockActualEnMapa = stockLocalCache.get(insumoId) || 0;
+  // Plato principal (Masa de Arepa, Bebida, etc.)
+  if (itemADisminuir.controlaInventario && itemADisminuir.insumoVinculado?._ref) {
     const unidadInsumoXPlato = Number(itemADisminuir.cantidadADescontar) || 1;
-    stockLocalCache.set(insumoId, stockActualEnMapa + unidadInsumoXPlato);
-
-    fetch('/api/inventario/devolver', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        items: [{ 
-          // 🚨 CAMBIO CRÍTICO: Usamos 'insumoId' para que la API lo reconozca
-          insumoId: insumoId, 
-          cantidad: 1, // 1 plato
-          insumos: [{ _id: insumoId, cantidad: unidadInsumoXPlato }] // Mantenemos este por si acaso
-        }] 
-      })
-    })
-    .then(async (res) => {
-      if (res.ok) {
-        const data = await res.json();
-        if (data.nuevoStock) {
-            stockLocalCache.set(insumoId, Number(data.nuevoStock));
-        }
-        if (!data.alertaStockBajo) {
-          avisosDados.delete(insumoId);
-        }
-      }
-    })
-    .catch(err => console.error("Error al devolver stock:", err));
+    insumosParaDevolver.push({
+      insumoId: itemADisminuir.insumoVinculado._ref,
+      cantidad: unidadInsumoXPlato,
+      // 🚨 Mantenemos la estructura exacta de tu "Cambio Crítico" anterior
+      insumos: [{ _id: itemADisminuir.insumoVinculado._ref, cantidad: unidadInsumoXPlato }]
+    });
   }
 
-  // Lógica de UI intacta
+  // Toppings (La "Mochila" que ahora permite que vuelvan al inventario)
+  if (itemADisminuir.insumosAgrupados && itemADisminuir.insumosAgrupados.length > 0) {
+    itemADisminuir.insumosAgrupados.forEach(ins => {
+      insumosParaDevolver.push({
+        insumoId: ins.insumoId,
+        cantidad: ins.cantidadADevolver,
+        insumos: [{ _id: ins.insumoId, cantidad: ins.cantidadADevolver }]
+      });
+    });
+  }
+
+  // 2. LLAMADA A LA API (Una sola petición masiva para mayor velocidad)
+  if (insumosParaDevolver.length > 0) {
+    // Escudo local inmediato (Para que el mesero pueda volver a agregar rápido)
+    insumosParaDevolver.forEach(ins => {
+      const stockActualEnMapa = stockLocalCache.get(ins.insumoId) || 0;
+      stockLocalCache.set(ins.insumoId, stockActualEnMapa + ins.cantidad);
+    });
+
+    try {
+      const res = await fetch('/api/inventario/devolver', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          items: insumosParaDevolver 
+        })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        
+        // Sincronización final con la respuesta real del servidor
+        insumosParaDevolver.forEach(ins => {
+          // Si la API retorna el stock exacto, lo usamos para el principal
+          if (data.nuevoStock && ins.insumoId === itemADisminuir.insumoVinculado?._ref) {
+             stockLocalCache.set(ins.insumoId, Number(data.nuevoStock));
+          }
+          
+          // 🛡️ REVISIÓN CON LUPA: Limpiar avisos de stock bajo solo si la API lo permite
+          if (!data.alertaStockBajo) {
+             avisosDados.delete(ins.insumoId);
+          }
+        });
+      }
+    } catch (err) {
+      console.error("Error al devolver stock:", err);
+    }
+  }
+
+  // 3. LÓGICA DE UI (Sin cambios para los productos normales)
   setItems(prev => {
     const idx = prev.findIndex(i => i.lineId === lineId);
     if (idx === -1) return prev;
+    
     const copy = [...prev];
-    if (copy[idx].cantidad <= 1) {
+    
+    // Las Arepas SIEMPRE se borran de una (porque son un solo plato armado)
+    // Los demás productos (bebidas) siguen bajando de 1 en 1
+    if (copy[idx].cantidad <= 1 || (copy[idx].categoria || "").toUpperCase() === "AREPAS") {
       copy.splice(idx, 1);
     } else {
       const nuevaCant = copy[idx].cantidad - 1;
@@ -295,33 +344,58 @@ const addProduct = async (product) => {
     localStorage.removeItem('talanquera_mesa');
   };
   const clearWithStockReturn = async () => {
-    // 1. Preparamos el paquete de datos en el formato que la API espera
-    const itemsParaDevolver = items
-      .filter(it => it.controlaInventario && (it.insumoVinculado?._ref || it.insumoId))
-      .map(it => ({
-        insumoId: it.insumoVinculado?._ref || it.insumoId,
-        // Calculamos el total: (lo que gasta cada plato) x (cuántos platos hay)
-        cantidad: (Number(it.cantidadADescontar) || 1) * (Number(it.cantidad) || 1)
-      }));
+  // 1. Lista maestra para recolectar todo (Arepas, Toppings, Bebidas)
+  const itemsParaDevolver = [];
 
-    // 2. Si hay algo que devolver, hacemos UN SOLO viaje a la API (más rápido)
-    if (itemsParaDevolver.length > 0) {
-      try {
-        await fetch('/api/inventario/devolver', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            items: itemsParaDevolver // 👈 Aquí está la clave: enviamos la carpeta "items"
-          })
-        });
-        console.log("✅ Stock devuelto masivamente");
-      } catch (e) {
-        console.error("Error devolviendo stock en limpieza profunda", e);
-      }
+  items.forEach(it => {
+    // --- A. PRODUCTO PRINCIPAL ---
+    // Mantenemos tu filtro exacto: it.controlaInventario && (it.insumoVinculado?._ref || it.insumoId)
+    if (it.controlaInventario && (it.insumoVinculado?._ref || it.insumoId)) {
+      itemsParaDevolver.push({
+        insumoId: it.insumoVinculado?._ref || it.insumoId,
+        // Tu lógica original: cantidad unitaria x cantidad en carrito
+        cantidad: (Number(it.cantidadADescontar) || 1) * (Number(it.cantidad) || 1)
+      });
     }
-    
-    // 3. Limpieza visual
-    clear(); 
+
+    // --- B. TOPPINGS (LA MOCHILA) ---
+    // Si la Arepa tiene extras, los desglosamos aquí mismo
+    if (it.insumosAgrupados && it.insumosAgrupados.length > 0) {
+      it.insumosAgrupados.forEach(ins => {
+        itemsParaDevolver.push({
+          insumoId: ins.insumoId,
+          // Multiplicamos el topping por la cantidad de arepas en la fila
+          cantidad: (Number(ins.cantidadADevolver) || 1) * (Number(it.cantidad) || 1)
+        });
+      });
+    }
+  });
+
+  // 2. ENVÍO MASIVO (Igual que tu versión anterior pero con los datos completos)
+  if (itemsParaDevolver.length > 0) {
+    try {
+      // Sincronización de stock local para que el mesero vea el cambio YA
+      itemsParaDevolver.forEach(ins => {
+        const actual = stockLocalCache.get(ins.insumoId) || 0;
+        stockLocalCache.set(ins.insumoId, actual + ins.cantidad);
+        avisosDados.delete(ins.insumoId); // Limpiamos alertas de stock bajo
+      });
+
+      await fetch('/api/inventario/devolver', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          items: itemsParaDevolver 
+        })
+      });
+      console.log("✅ Stock completo devuelto (Principales + Toppings)");
+    } catch (e) {
+      console.error("Error crítico devolviendo stock masivo:", e);
+    }
+  }
+  
+  // 3. Limpieza de pantalla y localStorage (Tu función clear original)
+  clear(); 
 };
   // 🧮 CÁLCULO DEL TOTAL BLINDADO
   const total = useMemo(() => {
