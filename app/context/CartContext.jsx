@@ -248,83 +248,78 @@ const addProduct = async (product) => {
   };
 
  const decrease = async (lineId) => {
-  const itemADisminuir = items.find(i => i.lineId === lineId);
-  if (!itemADisminuir) return;
+  const item = items.find(i => i.lineId === lineId);
+  if (!item) return;
 
-  // 1. RECOLECCIÓN DE INSUMOS (Mantenemos la estructura que tu API ya conoce)
-  let insumosParaDevolver = [];
+  // 1. CONSOLIDACIÓN: Usamos un Mapa para que si un ID se repite, se sume en lugar de duplicarse
+  const mapaDevolucion = new Map();
 
-  // Plato principal (Masa de Arepa, Bebida, etc.)
-  if (itemADisminuir.controlaInventario && itemADisminuir.insumoVinculado?._ref) {
-    const unidadInsumoXPlato = Number(itemADisminuir.cantidadADescontar) || 1;
-    insumosParaDevolver.push({
-      insumoId: itemADisminuir.insumoVinculado._ref,
-      cantidad: unidadInsumoXPlato,
-      // 🚨 Mantenemos la estructura exacta de tu "Cambio Crítico" anterior
-      insumos: [{ _id: itemADisminuir.insumoVinculado._ref, cantidad: unidadInsumoXPlato }]
+  // A. Insumo del Plato Principal (Ej: Masa de arepa o Bebida)
+  if (item.controlaInventario && item.insumoVinculado?._ref) {
+    const id = item.insumoVinculado._ref;
+    const cant = Number(item.cantidadADescontar) || 1;
+    mapaDevolucion.set(id, (mapaDevolucion.get(id) || 0) + cant);
+  }
+
+  // B. Insumos de la "Mochila" (Toppings agrupados)
+  if (item.insumosAgrupados && item.insumosAgrupados.length > 0) {
+    item.insumosAgrupados.forEach(ins => {
+      if (ins.insumoId) {
+        const cantTopping = Number(ins.cantidadADevolver) || 1;
+        // Si el ID ya existe (porque es igual al principal), se suma. Si no, se crea.
+        mapaDevolucion.set(ins.insumoId, (mapaDevolucion.get(ins.insumoId) || 0) + cantTopping);
+      }
     });
   }
 
-  // Toppings (La "Mochila" que ahora permite que vuelvan al inventario)
-  if (itemADisminuir.insumosAgrupados && itemADisminuir.insumosAgrupados.length > 0) {
-    itemADisminuir.insumosAgrupados.forEach(ins => {
-      insumosParaDevolver.push({
-        insumoId: ins.insumoId,
-        cantidad: ins.cantidadADevolver,
-        insumos: [{ _id: ins.insumoId, cantidad: ins.cantidadADevolver }]
-      });
-    });
-  }
+  // 2. CONVERSIÓN: Pasamos el mapa al formato de array que tu API ya conoce
+  const insumosParaDevolver = Array.from(mapaDevolucion.entries()).map(([id, totalCant]) => ({
+    insumoId: id,
+    cantidad: totalCant,
+    // Mantenemos la estructura de 'insumos' por compatibilidad con tu backend
+    insumos: [{ _id: id, cantidad: totalCant }]
+  }));
 
-  // 2. LLAMADA A LA API (Una sola petición masiva para mayor velocidad)
+  // 3. EJECUCIÓN DE DEVOLUCIÓN
   if (insumosParaDevolver.length > 0) {
-    // Escudo local inmediato (Para que el mesero pueda volver a agregar rápido)
-    insumosParaDevolver.forEach(ins => {
-      const stockActualEnMapa = stockLocalCache.get(ins.insumoId) || 0;
-      stockLocalCache.set(ins.insumoId, stockActualEnMapa + ins.cantidad);
-    });
-
     try {
+      // Actualización local PREVENTIVA (forzamos Number para evitar errores de texto)
+      insumosParaDevolver.forEach(ins => {
+        const actual = Number(stockLocalCache.get(ins.insumoId)) || 0;
+        stockLocalCache.set(ins.insumoId, actual + ins.cantidad);
+      });
+
       const res = await fetch('/api/inventario/devolver', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          items: insumosParaDevolver 
-        })
+        body: JSON.stringify({ items: insumosParaDevolver })
       });
 
       if (res.ok) {
         const data = await res.json();
-        
-        // Sincronización final con la respuesta real del servidor
-        insumosParaDevolver.forEach(ins => {
-          // Si la API retorna el stock exacto, lo usamos para el principal
-          if (data.nuevoStock && ins.insumoId === itemADisminuir.insumoVinculado?._ref) {
-             stockLocalCache.set(ins.insumoId, Number(data.nuevoStock));
-          }
-          
-          // 🛡️ REVISIÓN CON LUPA: Limpiar avisos de stock bajo solo si la API lo permite
-          if (!data.alertaStockBajo) {
-             avisosDados.delete(ins.insumoId);
-          }
-        });
+        // Sincronizamos con el stock real del servidor si viene en la respuesta
+        if (data.nuevoStock && insumosParaDevolver.length === 1) {
+           stockLocalCache.set(insumosParaDevolver[0].insumoId, Number(data.nuevoStock));
+        }
+        // Limpiamos alertas si el stock ya es saludable
+        if (!data.alertaStockBajo) {
+          insumosParaDevolver.forEach(ins => avisosDados.delete(ins.insumoId));
+        }
       }
-    } catch (err) {
-      console.error("Error al devolver stock:", err);
+    } catch (e) {
+      console.error("Error devolviendo stock:", e);
     }
   }
 
-  // 3. LÓGICA DE UI (Sin cambios para los productos normales)
+  // 4. LÓGICA DE UI: Mantengo tu lógica original para no dañar bebidas
   setItems(prev => {
     const idx = prev.findIndex(i => i.lineId === lineId);
     if (idx === -1) return prev;
     
     const copy = [...prev];
-    
-    // Las Arepas SIEMPRE se borran de una (porque son un solo plato armado)
-    // Los demás productos (bebidas) siguen bajando de 1 en 1
+    // Arepas se borran siempre completas. Otros (bebidas) bajan de 1 en 1.
     if (copy[idx].cantidad <= 1 || (copy[idx].categoria || "").toUpperCase() === "AREPAS") {
-      copy.splice(idx, 1);
+      return prev.filter(i => i.lineId !== lineId);
     } else {
       const nuevaCant = copy[idx].cantidad - 1;
       copy[idx] = { 
@@ -332,8 +327,8 @@ const addProduct = async (product) => {
         cantidad: nuevaCant,
         subtotalNum: nuevaCant * (copy[idx].precioNum || 0)
       };
+      return copy;
     }
-    return copy;
   });
 };
   const clear = () => {
@@ -344,39 +339,44 @@ const addProduct = async (product) => {
     localStorage.removeItem('talanquera_mesa');
   };
   const clearWithStockReturn = async () => {
-  // 1. Lista maestra para recolectar todo (Arepas, Toppings, Bebidas)
-  const itemsParaDevolver = [];
+  // 1. Usamos un Mapa para consolidar cantidades por ID único
+  const mapaDevolucion = new Map();
 
   items.forEach(it => {
-    // --- A. PRODUCTO PRINCIPAL ---
-    // Mantenemos tu filtro exacto: it.controlaInventario && (it.insumoVinculado?._ref || it.insumoId)
+    // --- A. PLATO PRINCIPAL (Bebidas, Masa de Arepa, etc.) ---
     if (it.controlaInventario && (it.insumoVinculado?._ref || it.insumoId)) {
-      itemsParaDevolver.push({
-        insumoId: it.insumoVinculado?._ref || it.insumoId,
-        // Tu lógica original: cantidad unitaria x cantidad en carrito
-        cantidad: (Number(it.cantidadADescontar) || 1) * (Number(it.cantidad) || 1)
-      });
+      const id = it.insumoVinculado?._ref || it.insumoId;
+      const cantPrincipal = (Number(it.cantidadADescontar) || 1) * (Number(it.cantidad) || 1);
+      
+      mapaDevolucion.set(id, (mapaDevolucion.get(id) || 0) + cantPrincipal);
     }
 
     // --- B. TOPPINGS (LA MOCHILA) ---
-    // Si la Arepa tiene extras, los desglosamos aquí mismo
     if (it.insumosAgrupados && it.insumosAgrupados.length > 0) {
       it.insumosAgrupados.forEach(ins => {
-        itemsParaDevolver.push({
-          insumoId: ins.insumoId,
-          // Multiplicamos el topping por la cantidad de arepas en la fila
-          cantidad: (Number(ins.cantidadADevolver) || 1) * (Number(it.cantidad) || 1)
-        });
+        if (ins.insumoId) {
+          const cantTopping = (Number(ins.cantidadADevolver) || 1) * (Number(it.cantidad) || 1);
+          
+          mapaDevolucion.set(ins.insumoId, (mapaDevolucion.get(ins.insumoId) || 0) + cantTopping);
+        }
       });
     }
   });
 
-  // 2. ENVÍO MASIVO (Igual que tu versión anterior pero con los datos completos)
+  // 2. Convertimos el mapa al array masivo que espera la API
+  const itemsParaDevolver = Array.from(mapaDevolucion.entries()).map(([id, totalCant]) => ({
+    insumoId: id,
+    cantidad: totalCant,
+    // Estructura de compatibilidad para tu backend
+    insumos: [{ _id: id, cantidad: totalCant }]
+  }));
+
+  // 3. ENVÍO A LA API
   if (itemsParaDevolver.length > 0) {
     try {
-      // Sincronización de stock local para que el mesero vea el cambio YA
+      // Sincronización local inmediata (usando Number() para evitar saltos locos)
       itemsParaDevolver.forEach(ins => {
-        const actual = stockLocalCache.get(ins.insumoId) || 0;
+        const actual = Number(stockLocalCache.get(ins.insumoId)) || 0;
         stockLocalCache.set(ins.insumoId, actual + ins.cantidad);
         avisosDados.delete(ins.insumoId); // Limpiamos alertas de stock bajo
       });
@@ -388,13 +388,13 @@ const addProduct = async (product) => {
           items: itemsParaDevolver 
         })
       });
-      console.log("✅ Stock completo devuelto (Principales + Toppings)");
+      console.log("✅ Inventario consolidado devuelto con éxito");
     } catch (e) {
       console.error("Error crítico devolviendo stock masivo:", e);
     }
   }
   
-  // 3. Limpieza de pantalla y localStorage (Tu función clear original)
+  // 4. Limpieza visual y de localStorage
   clear(); 
 };
   // 🧮 CÁLCULO DEL TOTAL BLINDADO
